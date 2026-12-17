@@ -4,7 +4,7 @@
 
 当前版本采用 Tauri 2 + React + TypeScript + Rust + SQLite。第一版明确不包含云端备份、多设备同步和移动端。
 
-> 当前为 `v0.1.0-beta.1` 测试版。重要资料请保留原文件，并定期备份整个知识库目录；应用内数据库备份不包含资料文件。
+> 当前为 `v0.1.0-beta.2` 测试版。重要资料请保留原文件，并定期备份整个知识库目录；应用内数据库备份不包含资料文件。
 
 ## 安装与使用
 
@@ -94,7 +94,7 @@ src-tauri/target/release/bundle/nsis/
 推送或 Pull Request 会自动运行前后端测试。推送 `v*` 标签会在 Windows Runner 上生成 EXE、MSI/NSIS，上传 Actions Artifact，并自动创建 GitHub 预发布版本（带 `-beta` 的标签）或正式 Release。
 
 ```powershell
-git tag v0.1.0-beta.1
+git tag v0.1.0-beta.2
 git push origin main --follow-tags
 ```
 
