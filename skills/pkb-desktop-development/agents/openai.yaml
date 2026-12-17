@@ -1,0 +1,4 @@
+interface:
+  display_name: "PKB 桌面开发"
+  short_description: "开发本地优先的个人知识库桌面应用"
+  default_prompt: "Use $pkb-desktop-development to implement the next scoped V1 slice and verify it."

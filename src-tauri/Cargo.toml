@@ -1,0 +1,27 @@
+[package]
+name = "personal-knowledge-base"
+version = "0.1.0-beta.1"
+description = "A local-first personal knowledge base"
+authors = ["PKB Contributors"]
+edition = "2021"
+
+[lib]
+name = "pkb_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled", "backup"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.10"
+hex = "0.4"
+walkdir = "2"
+mime_guess = "2"
+thiserror = "2"
