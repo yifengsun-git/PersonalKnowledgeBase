@@ -51,6 +51,9 @@ jobs:
           workspaces: src-tauri
       - run: npm ci
       - run: npm run tauri build
+      - name: Verify Windows GUI executable
+        shell: pwsh
+        run: ./scripts/check-windows-gui.ps1
       - name: Generate download checksums
         shell: pwsh
         run: |

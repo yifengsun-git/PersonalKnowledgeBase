@@ -4,13 +4,13 @@
 
 当前版本采用 Tauri 2 + React + TypeScript + Rust + SQLite。第一版明确不包含云端备份、多设备同步和移动端。
 
-> 当前正式版本为 `v1.0.0`。数据库备份仅包含索引和整理记录；资料恢复副本额外包含托管文件和回收站。引用模式的外部原文件需另行备份。
+> 当前正式版本为 `v1.0.1`，修复启动时出现黑色终端窗口的问题。数据库备份仅包含索引和整理记录；资料恢复副本额外包含托管文件和回收站。引用模式的外部原文件需另行备份。
 
 ## 安装与使用
 
 在“设置与备份”中点击“检查更新”可手动查询新版本。更新前点击“备份资料并前往下载”，软件会先保存并校验数据库、托管资料和回收站，再打开发布页。也可随时点击“创建资料恢复副本”；用“打开恢复目录”找到副本及恢复说明。引用模式的外部原文件需另行备份。副本保存在知识库 `Exports/Recovery`，不参与数据库备份的 15 份自动清理。建议定期复制到其他磁盘。
 
-1. 打开 [Releases 下载页面](https://github.com/yifengsun-git/PersonalKnowledgeBase/releases/latest)，下载 Windows x64 的 `PKB_1.0.0_x64-setup.exe`（推荐）或 `.msi`。
+1. 打开 [Releases 下载页面](https://github.com/yifengsun-git/PersonalKnowledgeBase/releases/latest)，下载 Windows x64 的 `PKB_1.0.1_x64-setup.exe`（推荐）或 `.msi`。
 2. 运行安装包。安装包暂未代码签名，Windows 可能显示“未知发布者”。
 3. 启动 PKB，选择“复制到知识库”或“引用原文件”，再导入文件或文件夹。
 4. 在“待整理”中补充分类、内容角色和标签；之后可使用顶部搜索框检索标题、标签和文本正文。
@@ -102,7 +102,7 @@ src-tauri/target/release/bundle/nsis/
 推送或 Pull Request 会自动运行前后端测试。推送 `v*` 标签会在 Windows Runner 上生成 EXE、MSI/NSIS，上传 Actions Artifact，并自动创建 GitHub 预发布版本（带 `-beta` 的标签）或正式 Release。
 
 ```powershell
-git tag -a v1.0.0 -m "PKB v1.0.0"
+git tag -a v1.0.1 -m "PKB v1.0.1"
 git push origin main --follow-tags
 ```
 

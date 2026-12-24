@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 // Keep this aligned with the release tag, installer and frontend version.
-pub const RELEASE_VERSION: &str = "1.0.0";
+pub const RELEASE_VERSION: &str = "1.0.1";
 const RELEASES: &str =
     "https://api.github.com/repos/yifengsun-git/PersonalKnowledgeBase/releases?per_page=100";
 

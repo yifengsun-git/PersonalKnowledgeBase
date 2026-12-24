@@ -1391,7 +1391,7 @@ function App() {
         ) : activeView === "settings" ? (
           <section className="settings-page">
             <section className="settings-card update-recovery-card">
-              <div className="settings-card-head"><div><strong>软件更新与资料找回</strong><span>当前版本 v{updateInfo?.currentVersion ?? "1.0.0"} · 手动检查 GitHub 发布</span></div></div>
+              <div className="settings-card-head"><div><strong>软件更新与资料找回</strong><span>当前版本 v{updateInfo?.currentVersion ?? "1.0.1"} · 手动检查 GitHub 发布</span></div></div>
               <div className="maintenance-actions">
                 <button className="save-button" onClick={handleCheckUpdates} disabled={updateBusy || recoveryBusy || !isDesktopRuntime()}>{updateBusy ? "检查中…" : "检查更新"}</button>
                 <button onClick={() => handleRecoverySnapshot()} disabled={recoveryBusy || storageMigrating || !isDesktopRuntime()}>{recoveryBusy ? "正在复制并校验，请稍候…" : "创建资料恢复副本"}</button>
