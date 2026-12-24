@@ -490,6 +490,58 @@ mod tests {
     }
 
     #[test]
+    fn imports_one_thousand_files_reopens_and_refreshes_without_losing_records() {
+        let workspace = std::env::temp_dir().join(format!("pkb-scale-{}", uuid::Uuid::new_v4()));
+        let source = workspace.join("中文资料");
+        fs::create_dir_all(&source).unwrap();
+        for index in 0..1000 {
+            fs::write(
+                source.join(format!("笔记-{index}.md")),
+                format!("# 稳定性资料 {index}\nsearchable unique knowledge {index}"),
+            )
+            .unwrap();
+        }
+        let paths = AppPaths {
+            library_root: workspace.join("library"),
+            database_path: workspace.join("catalog.sqlite"),
+        };
+        let connection = db::initialize(&paths.database_path).unwrap();
+        let input = ImportPathsInput {
+            paths: vec![source.to_string_lossy().into_owned()],
+            mode: "managed".into(),
+        };
+        let imported = import_paths(&connection, &paths, input.clone()).unwrap();
+        assert_eq!((imported.imported, imported.failed), (1000, 0));
+        drop(connection);
+        let mut connection = db::initialize(&paths.database_path).unwrap();
+        let repeated = import_paths(&connection, &paths, input).unwrap();
+        assert_eq!(
+            (repeated.imported, repeated.duplicates, repeated.failed),
+            (0, 1000, 0)
+        );
+        let refreshed = refresh_all_documents(&mut connection).unwrap();
+        assert_eq!(
+            (
+                refreshed.total,
+                refreshed.refreshed,
+                refreshed.failed,
+                refreshed.missing
+            ),
+            (1000, 1000, 0, 0)
+        );
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1000);
+        let integrity: String = connection
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        drop(connection);
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
     fn imports_a_directory_as_managed_files_and_deduplicates_it() {
         let workspace =
             std::env::temp_dir().join(format!("pkb-import-test-{}", uuid::Uuid::new_v4()));

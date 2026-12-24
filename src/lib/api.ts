@@ -28,6 +28,33 @@ import type {
 
 export const isDesktopRuntime = () => "__TAURI_INTERNALS__" in window;
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseUrl: string;
+}
+
+export interface RecoverySnapshot { path: string; files: number }
+
+export async function checkForUpdates(): Promise<UpdateInfo> {
+  if (!isDesktopRuntime()) throw new Error("请在桌面软件中检查更新。");
+  return invoke<UpdateInfo>("check_for_updates");
+}
+
+export async function createRecoverySnapshot(): Promise<RecoverySnapshot> {
+  if (!isDesktopRuntime()) throw new Error("恢复副本需要在桌面软件中创建。");
+  return invoke<RecoverySnapshot>("create_recovery_snapshot");
+}
+
+export async function openRecoveryFolder(): Promise<void> {
+  return invoke("open_recovery_folder");
+}
+
+export async function openUpdateDownload(version: string): Promise<void> {
+  return invoke("open_update_download", { version });
+}
+
 const mockDocuments: DocumentItem[] = [
   {
     publicId: "demo-rag-notes",

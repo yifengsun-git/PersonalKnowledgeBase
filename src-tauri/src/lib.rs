@@ -2,6 +2,8 @@ mod classifier;
 mod db;
 mod importer;
 mod models;
+mod recovery;
+mod updates;
 
 use std::{
     collections::BTreeMap,
@@ -998,6 +1000,7 @@ fn restore_backup(state: State<'_, AppState>, file_name: String) -> Result<Libra
         .connection
         .lock()
         .map_err(|_| ApiError::new("database_locked", "本地数据库暂时不可用。"))?;
+    build_restore_preview(&connection, &backup_path, &file_name)?;
     create_retained_database_backup(
         &connection,
         &state.paths,
@@ -1318,6 +1321,17 @@ fn backups_directory(paths: &AppPaths) -> PathBuf {
     paths.library_root.join("Backups")
 }
 
+fn is_catalog_backup(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("catalog-"))
+        && path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("sqlite"))
+        && fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.file_type().is_symlink())
+}
+
 fn create_database_backup(
     connection: &Connection,
     paths: &AppPaths,
@@ -1357,13 +1371,7 @@ fn prune_old_backups(paths: &AppPaths, protected: &[PathBuf]) -> Result<usize, A
     let mut files = fs::read_dir(&directory)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path.parent() == Some(directory.as_path())
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("sqlite"))
-        })
+        .filter(|path| is_catalog_backup(path) && path.parent() == Some(directory.as_path()))
         .collect::<Vec<_>>();
     if files.len() <= MAX_BACKUP_FILES {
         return Ok(0);
@@ -1405,10 +1413,7 @@ fn backup_files(paths: &AppPaths) -> Result<Vec<BackupInfo>, ApiError> {
     let mut backups = fs::read_dir(directory)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "sqlite")
-        })
+        .filter(|path| is_catalog_backup(path))
         .filter_map(|path| backup_info_from_path(path).ok())
         .collect::<Vec<_>>();
     backups.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -1424,6 +1429,17 @@ fn validated_backup_path(paths: &AppPaths, file_name: &str) -> Result<PathBuf, A
     if !path.is_file() {
         return Err(ApiError::new("backup_not_found", "没有找到这个本地备份。"));
     }
+    if !is_catalog_backup(&path) {
+        return Err(ApiError::new(
+            "invalid_backup",
+            "只能操作由 PKB 创建的普通数据库备份文件。",
+        ));
+    }
+    ensure_path_inside(
+        &path,
+        &backups_directory(paths),
+        "备份必须位于本地备份目录。",
+    )?;
     Ok(path)
 }
 
@@ -1536,6 +1552,17 @@ fn build_restore_preview(
             format!("备份完整性检查失败：{integrity}"),
         ));
     }
+    let schema_version: i64 = backup.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+    if !(1..=6).contains(&schema_version) {
+        return Err(ApiError::new(
+            "unsupported_backup",
+            "此备份来自不兼容的软件版本，未修改当前数据库。",
+        ));
+    }
     let current_documents = document_snapshot(current)?;
     let backup_documents = document_snapshot(&backup)?;
     let current_categories = category_snapshot(current)?;
@@ -1591,6 +1618,7 @@ fn backup_info_from_path(path: PathBuf) -> Result<BackupInfo, ApiError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use std::{
         fs,
@@ -1603,8 +1631,8 @@ mod tests {
         backup_files, build_restore_preview, create_database_backup, create_markdown_note,
         create_retained_database_backup, db, ensure_path_inside, read_auto_backup_settings,
         safe_note_file_stem, unique_restore_path, unique_trash_path, update_markdown_note,
-        write_auto_backup_settings, AppPaths, AutoBackupSettings, CreateNoteInput,
-        MAX_BACKUP_FILES,
+        validated_backup_path, write_auto_backup_settings, AppPaths, AutoBackupSettings,
+        CreateNoteInput, MAX_BACKUP_FILES,
     };
 
     #[test]
@@ -1654,6 +1682,65 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_or_missing_backup_names() {
+        let workspace =
+            std::env::temp_dir().join(format!("pkb-backup-path-test-{}", uuid::Uuid::new_v4()));
+        let paths = AppPaths {
+            library_root: workspace.join("library"),
+            database_path: workspace.join("catalog.sqlite"),
+        };
+        fs::create_dir_all(paths.library_root.join("Backups"))
+            .expect("backup directory should exist");
+
+        for invalid_name in ["../catalog.sqlite", "nested/catalog.sqlite", ""] {
+            let error = validated_backup_path(&paths, invalid_name)
+                .expect_err("path traversal and empty names must be rejected");
+            assert_eq!(error.code, "invalid_backup");
+        }
+        let missing = validated_backup_path(&paths, "missing.sqlite")
+            .expect_err("missing backup must be rejected");
+        assert_eq!(missing.code, "backup_not_found");
+
+        fs::remove_dir_all(workspace).expect("temporary path workspace should be removable");
+    }
+
+    #[test]
+    fn rejects_a_corrupted_backup_without_changing_the_current_database() {
+        let workspace =
+            std::env::temp_dir().join(format!("pkb-corrupt-backup-test-{}", uuid::Uuid::new_v4()));
+        let paths = AppPaths {
+            library_root: workspace.join("library"),
+            database_path: workspace.join("catalog.sqlite"),
+        };
+        let connection = db::initialize(&paths.database_path).expect("database should initialize");
+        connection
+            .execute(
+                "INSERT INTO settings(key, value_json, updated_at) VALUES ('sentinel', 'safe', CURRENT_TIMESTAMP)",
+                [],
+            )
+            .expect("sentinel should insert");
+        let backup_directory = paths.library_root.join("Backups");
+        fs::create_dir_all(&backup_directory).expect("backup directory should exist");
+        let corrupted = backup_directory.join("corrupted.sqlite");
+        fs::write(&corrupted, b"this is not a sqlite database")
+            .expect("corrupted fixture should write");
+
+        build_restore_preview(&connection, &corrupted, "corrupted.sqlite")
+            .expect_err("corrupted backup must be rejected");
+        let sentinel: String = connection
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = 'sentinel'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("current database should remain readable");
+        assert_eq!(sentinel, "safe");
+
+        drop(connection);
+        fs::remove_dir_all(workspace).expect("temporary corrupt workspace should be removable");
+    }
+
+    #[test]
     fn retains_fifteen_backups_and_protects_the_restore_target() {
         let workspace =
             std::env::temp_dir().join(format!("pkb-retention-test-{}", uuid::Uuid::new_v4()));
@@ -1666,6 +1753,8 @@ mod tests {
         fs::create_dir_all(&backup_directory).expect("backup directory should exist");
         let unrelated = backup_directory.join("readme.txt");
         fs::write(&unrelated, b"do not delete").expect("unrelated fixture should write");
+        let unrelated_database = backup_directory.join("personal.sqlite");
+        fs::write(&unrelated_database, b"not a PKB backup").unwrap();
 
         for index in 0..(MAX_BACKUP_FILES + 3) {
             connection
@@ -1702,6 +1791,7 @@ mod tests {
         assert!(restore_target.exists());
         assert!(PathBuf::from(newest.path).exists());
         assert!(unrelated.exists());
+        assert!(unrelated_database.exists());
 
         drop(connection);
         fs::remove_dir_all(workspace).expect("temporary retention workspace should be removable");
@@ -2078,6 +2168,14 @@ pub fn run() {
             } else {
                 None
             };
+            if let Some(config) = &configured {
+                if !Path::new(&config.database_path).is_file() || !Path::new(&config.library_root).is_dir() {
+                    return Err(format!(
+                        "已配置的资料目录或数据库暂不可用。请连接原磁盘，或将恢复副本按恢复说明放回原位置。为避免误建空知识库，启动已停止。资料目录：{}；数据库：{}",
+                        config.library_root, config.database_path,
+                    ).into());
+                }
+            }
             let library_root = configured
                 .as_ref()
                 .map(|config| PathBuf::from(&config.library_root))
@@ -2109,6 +2207,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_for_updates,
+            updates::open_update_download,
+            recovery::create_recovery_snapshot,
+            recovery::open_recovery_folder,
             get_library_info,
             list_documents,
             list_related_documents,

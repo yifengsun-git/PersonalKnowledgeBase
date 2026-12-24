@@ -80,34 +80,78 @@ pub fn initialize(database_path: &Path) -> Result<Connection, ApiError> {
         PRAGMA busy_timeout = 5000;
         "#,
     )?;
+    let schema_exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations' AND type = 'table')",
+        [], |row| row.get(0),
+    )?;
+    if schema_exists {
+        let version: i64 = connection.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |row| row.get(0),
+        )?;
+        if version > 6 {
+            return Err(ApiError::new(
+                "newer_database",
+                "数据库由更新版本的 PKB 创建，请使用新版软件打开，避免降级损坏数据。",
+            ));
+        }
+        if version < 6 {
+            let safety_path = database_path.with_file_name(format!(
+                "catalog-before-schema-6-{}.sqlite",
+                uuid::Uuid::new_v4()
+            ));
+            connection.backup(rusqlite::DatabaseName::Main, safety_path, None)?;
+        }
+    }
     migrate(&connection)?;
     Ok(connection)
 }
 
 pub fn migrate(connection: &Connection) -> Result<(), ApiError> {
-    connection.execute_batch(include_str!("../migrations/0001_init.sql"))?;
+    apply_migration(connection, include_str!("../migrations/0001_init.sql"))?;
     let schema_version: i64 = connection.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
         [],
         |row| row.get(0),
     )?;
     if schema_version < 2 {
-        connection.execute_batch(include_str!("../migrations/0002_classification.sql"))?;
+        apply_migration(
+            connection,
+            include_str!("../migrations/0002_classification.sql"),
+        )?;
     }
     if schema_version < 3 {
-        connection.execute_batch(include_str!(
-            "../migrations/0003_repair_default_categories.sql"
-        ))?;
+        apply_migration(
+            connection,
+            include_str!("../migrations/0003_repair_default_categories.sql"),
+        )?;
     }
     if schema_version < 4 {
-        connection.execute_batch(include_str!("../migrations/0004_workflow_and_recovery.sql"))?;
+        apply_migration(
+            connection,
+            include_str!("../migrations/0004_workflow_and_recovery.sql"),
+        )?;
     }
     if schema_version < 5 {
-        connection.execute_batch(include_str!("../migrations/0005_trash_and_deletion.sql"))?;
+        apply_migration(
+            connection,
+            include_str!("../migrations/0005_trash_and_deletion.sql"),
+        )?;
     }
     if schema_version < 6 {
-        connection.execute_batch(include_str!("../migrations/0006_operation_log.sql"))?;
+        apply_migration(
+            connection,
+            include_str!("../migrations/0006_operation_log.sql"),
+        )?;
     }
+    Ok(())
+}
+
+fn apply_migration(connection: &Connection, sql: &str) -> Result<(), ApiError> {
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute_batch(sql)?;
+    transaction.commit()?;
     Ok(())
 }
 
@@ -1350,11 +1394,11 @@ mod tests {
     use std::{fs, path::PathBuf};
 
     use super::{
-        apply_availability_results, availability_targets, batch_classify, create_category,
-        delete_category, find_by_public_id, initialize, insert_document, library_info,
-        list_categories, list_documents, list_related_documents, mark_document_trashed,
-        permanently_delete_document, restore_document_metadata, to_fts_query, update_category,
-        update_document, NewDocument,
+        apply_availability_results, apply_migration, availability_targets, batch_classify,
+        create_category, delete_category, find_by_public_id, initialize, insert_document,
+        library_info, list_categories, list_documents, list_related_documents,
+        mark_document_trashed, permanently_delete_document, restore_document_metadata,
+        to_fts_query, update_category, update_document, NewDocument,
     };
     use crate::models::{
         BatchClassifyInput, CreateCategoryInput, DeleteCategoryInput, ListDocumentsInput,
@@ -1372,6 +1416,110 @@ mod tests {
             "\"rust\"* AND \"ownership\"*"
         );
         assert_eq!(to_fts_query("a\"b"), "\"a\"\"b\"*");
+    }
+
+    #[test]
+    fn refuses_a_newer_database_without_changing_its_records() {
+        let workspace = temporary_workspace();
+        let path = workspace.join("catalog.sqlite");
+        let connection = initialize(&path).unwrap();
+        connection
+            .execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES (99, CURRENT_TIMESTAMP)",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        assert_eq!(initialize(&path).unwrap_err().code, "newer_database");
+        let unchanged = rusqlite::Connection::open(&path).unwrap();
+        let version: i64 = unchanged
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 99);
+        drop(unchanged);
+        fs::remove_dir_all(workspace).unwrap();
+    }
+
+    #[test]
+    fn rolls_back_a_failed_schema_migration() {
+        let connection =
+            rusqlite::Connection::open_in_memory().expect("in-memory database should initialize");
+        let error = apply_migration(
+            &connection,
+            "CREATE TABLE partial_change(id INTEGER); THIS IS INVALID SQL;",
+        )
+        .expect_err("invalid migration must fail");
+        assert_eq!(error.code, "database_error");
+        let partial_table_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'partial_change'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("schema should remain readable");
+        assert_eq!(partial_table_count, 0);
+        assert!(connection.is_autocommit());
+    }
+
+    #[test]
+    fn upgrades_every_previous_schema_version_to_the_latest_version() {
+        let migrations = [
+            include_str!("../migrations/0001_init.sql"),
+            include_str!("../migrations/0002_classification.sql"),
+            include_str!("../migrations/0003_repair_default_categories.sql"),
+            include_str!("../migrations/0004_workflow_and_recovery.sql"),
+            include_str!("../migrations/0005_trash_and_deletion.sql"),
+            include_str!("../migrations/0006_operation_log.sql"),
+        ];
+
+        for previous_version in 1..migrations.len() {
+            let workspace = temporary_workspace();
+            let database_path = workspace.join("catalog.sqlite");
+            fs::create_dir_all(&workspace).expect("historical workspace should exist");
+            let connection = rusqlite::Connection::open(&database_path)
+                .expect("historical database should initialize");
+            for migration in migrations.iter().take(previous_version) {
+                apply_migration(&connection, migration).expect("historical migration should apply");
+            }
+            drop(connection);
+
+            let upgraded = initialize(&database_path).expect("historical database should upgrade");
+            let schema_version: i64 = upgraded
+                .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                    row.get(0)
+                })
+                .expect("schema version should read");
+            assert_eq!(schema_version, migrations.len() as i64);
+            let safety_files = fs::read_dir(&workspace)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("catalog-before-schema-6-")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(safety_files.len(), 1);
+            let preserved = rusqlite::Connection::open(safety_files[0].path()).unwrap();
+            let old_version: i64 = preserved
+                .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(old_version, previous_version as i64);
+            drop(preserved);
+            let integrity: String = upgraded
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .expect("integrity check should complete");
+            assert_eq!(integrity, "ok");
+
+            drop(upgraded);
+            fs::remove_dir_all(workspace)
+                .expect("temporary migration workspace should be removable");
+        }
     }
 
     #[test]

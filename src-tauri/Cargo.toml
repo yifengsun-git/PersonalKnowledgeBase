@@ -1,6 +1,6 @@
 [package]
 name = "personal-knowledge-base"
-version = "0.1.0"
+version = "1.0.0"
 description = "A local-first personal knowledge base"
 authors = ["PKB Contributors"]
 edition = "2021"
@@ -25,3 +25,5 @@ hex = "0.4"
 walkdir = "2"
 mime_guess = "2"
 thiserror = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+semver = "1"

@@ -3,6 +3,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   batchClassify,
   checkAutoBackup,
+  checkForUpdates,
+  createRecoverySnapshot,
+  openRecoveryFolder,
+  openUpdateDownload,
   checkDocumentAvailability,
   createBackup,
   createCategory,
@@ -36,6 +40,7 @@ import {
   updateDocument,
   updateNoteContent,
 } from "./lib/api";
+import type { UpdateInfo, RecoverySnapshot } from "./lib/api";
 import type {
   BackupInfo,
   AutoBackupSettings,
@@ -266,6 +271,12 @@ function App() {
   const [relatedDocuments, setRelatedDocuments] = useState<DocumentItem[]>([]);
   const [relatedLoading, setRelatedLoading] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateMessage, setUpdateMessage] = useState("");
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoverySnapshot, setRecoverySnapshot] = useState<RecoverySnapshot | null>(null);
+  const recoveryLock = useRef(false);
   const [backupConfirmOpen, setBackupConfirmOpen] = useState(false);
   const [backupPreviewing, setBackupPreviewing] = useState<string | null>(null);
   const [checkingFiles, setCheckingFiles] = useState(false);
@@ -1019,6 +1030,40 @@ function App() {
     }
   }
 
+  function maintenanceError(error: unknown): string {
+    if (error && typeof error === "object" && "message" in error) return String(error.message);
+    return String(error);
+  }
+
+  async function handleCheckUpdates() {
+    setUpdateBusy(true);
+    setUpdateInfo(null);
+    setUpdateMessage("正在连接 GitHub…");
+    try {
+      const result = await checkForUpdates();
+      setUpdateInfo(result);
+      setUpdateMessage(result.updateAvailable ? `发现新版本 v${result.latestVersion}` : `当前 v${result.currentVersion} 已是最新或更新版本。`);
+    } catch (error) { setUpdateMessage(maintenanceError(error)); }
+    finally { setUpdateBusy(false); }
+  }
+
+  async function handleRecoverySnapshot(downloadVersion?: string) {
+    if (recoveryLock.current) return;
+    if (downloadVersion && ((editingNoteId && editingNoteContent !== editingNoteOriginal) || (noteEditorOpen && (noteTitle.trim() || noteContent.trim())))) {
+      setToast("请先保存或关闭正在编辑的笔记，再备份并下载更新。");
+      return;
+    }
+    recoveryLock.current = true;
+    setRecoveryBusy(true);
+    try {
+      const snapshot = await createRecoverySnapshot();
+      setRecoverySnapshot(snapshot);
+      setToast(`恢复副本已校验保存，包含 ${snapshot.files} 个托管文件。`);
+      if (downloadVersion) await openUpdateDownload(downloadVersion);
+    } catch (error) { setToast(maintenanceError(error)); }
+    finally { recoveryLock.current = false; setRecoveryBusy(false); }
+  }
+
   async function handleCreateBackup() {
     setBackupConfirmOpen(false);
     setBackupBusy(true);
@@ -1345,6 +1390,19 @@ function App() {
           </section>
         ) : activeView === "settings" ? (
           <section className="settings-page">
+            <section className="settings-card update-recovery-card">
+              <div className="settings-card-head"><div><strong>软件更新与资料找回</strong><span>当前版本 v{updateInfo?.currentVersion ?? "1.0.0"} · 手动检查 GitHub 发布</span></div></div>
+              <div className="maintenance-actions">
+                <button className="save-button" onClick={handleCheckUpdates} disabled={updateBusy || recoveryBusy || !isDesktopRuntime()}>{updateBusy ? "检查中…" : "检查更新"}</button>
+                <button onClick={() => handleRecoverySnapshot()} disabled={recoveryBusy || storageMigrating || !isDesktopRuntime()}>{recoveryBusy ? "正在复制并校验，请稍候…" : "创建资料恢复副本"}</button>
+                <button onClick={() => openRecoveryFolder().catch((error) => setToast(maintenanceError(error)))} disabled={!isDesktopRuntime()}>打开恢复目录</button>
+                {updateInfo?.updateAvailable && <button className="save-button" onClick={() => handleRecoverySnapshot(updateInfo.latestVersion)} disabled={recoveryBusy || storageMigrating}>备份资料并前往下载</button>}
+              </div>
+              <p role="status" aria-live="polite">{updateMessage}</p>
+              <p>更新前先保存正在编辑的笔记。恢复副本包含索引数据库、笔记、Prompt、托管资料及回收站，保存于知识库 Exports/Recovery，保留恢复说明，不自动清理。引用模式的外部原文件需另行备份。</p>
+              {recoverySnapshot && <p className="recovery-location">最近副本：{recoverySnapshot.path}（{recoverySnapshot.files} 个文件）</p>}
+              <p>找回误删资料请打开左侧“回收站”；找回分类、标签和记录可使用下方数据库备份的“恢复”。请将恢复副本定期复制到另一块磁盘。</p>
+            </section>
             <div className="settings-grid">
               <section className="settings-card data-location-card">
                 <div className="settings-card-head"><div><strong>本地数据位置</strong><span>资料文件和索引数据库彼此独立</span></div><i>LOCAL</i></div>
